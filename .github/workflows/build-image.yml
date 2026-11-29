@@ -1,0 +1,113 @@
+name: Build Armbian image
+
+# Builds Armbian for the Radxa Cubie A5E (Ubuntu resolute, XFCE minimal tier,
+# edge kernel pinned to v7.3.6) on a native arm64 runner, then publishes the
+# image as a GitHub release of this repository. Start it from the Actions tab.
+
+on:
+  workflow_dispatch:
+    inputs:
+      armbian_ref:
+        description: "armbian/build ref (branch, tag or commit)"
+        required: true
+        default: "36c51efc4fac0340eb25d49a55c24be5e8bbee5b"
+      kernel_tag:
+        description: "Kernel tag for the edge branch"
+        required: true
+        default: "v7.3.6"
+      desktop_tier:
+        description: "XFCE package tier"
+        required: true
+        default: "minimal"
+        type: choice
+        options: [minimal, mid, full]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 330
+    steps:
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /usr/share/swift /usr/local/share/boost /opt/hostedtoolcache/CodeQL || true
+          sudo docker image prune --all --force || true
+          df -h /
+
+      - name: Checkout this repository
+        uses: actions/checkout@v4
+
+      - name: Checkout Armbian build framework
+        uses: actions/checkout@v4
+        with:
+          repository: armbian/build
+          ref: ${{ inputs.armbian_ref }}
+          path: build
+
+      - name: Install build host requirements
+        working-directory: build
+        run: |
+          sudo ./compile.sh requirements
+          sudo chown -R "$USER:$USER" .
+
+      - name: Build image
+        working-directory: build
+        run: |
+          ./compile.sh build \
+            BOARD=radxa-cubie-a5e \
+            BRANCH=edge \
+            RELEASE=resolute \
+            KERNELBRANCH="tag:${{ inputs.kernel_tag }}" \
+            MAINLINE_MIRROR=github \
+            KERNEL_CONFIGURE=no \
+            BUILD_MINIMAL=no \
+            BUILD_DESKTOP=yes \
+            DESKTOP_ENVIRONMENT=xfce \
+            DESKTOP_TIER="${{ inputs.desktop_tier }}" \
+            DESKTOP_ENVIRONMENT_CONFIG_NAME=config_base \
+            DESKTOP_APPGROUPS_SELECTED="" \
+            COMPRESS_OUTPUTIMAGE=sha,img,xz \
+            SHARE_LOG=yes \
+            EXPERT=yes
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd build/output/images
+          ls -la
+          img=$(ls -1 *.img.xz | head -n1)
+          name="${img%.img.xz}"
+          tag="${name#Armbian*_}"
+          tag="${tag}-${GITHUB_RUN_NUMBER}"
+          assets=("$img")
+          for f in "$img.sha" "$name.img.txt"; do
+            [[ -f "$f" ]] && assets+=("$f")
+          done
+          printf '%s\n' \
+            "Armbian for the **Radxa Cubie A5E**: Ubuntu resolute, XFCE (${{ inputs.desktop_tier }} tier), edge kernel ${{ inputs.kernel_tag }}." \
+            "" \
+            "Built from [armbian/build@${{ inputs.armbian_ref }}](https://github.com/armbian/build/tree/${{ inputs.armbian_ref }}) by run [#${GITHUB_RUN_NUMBER}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})." \
+            "" \
+            "Flash with balenaEtcher, or: \`xzcat $img | sudo dd of=/dev/sdX bs=4M status=progress\`" \
+            > notes.md
+          gh release create "$tag" "${assets[@]}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "$name" \
+            --notes-file notes.md \
+            --prerelease
+          echo "Release: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${tag}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: armbian-build-logs
+          path: build/output/logs/
+          if-no-files-found: ignore

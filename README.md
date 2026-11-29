@@ -12,3 +12,8 @@ Built from [armbian/build](https://github.com/armbian/build) with:
 ```
 
 Flash the `.img.xz` with balenaEtcher or `xzcat image.img.xz | sudo dd of=/dev/sdX bs=4M status=progress`.
+
+## Building a new image
+
+Go to **Actions → Build Armbian image → Run workflow**. The job builds on a native arm64 GitHub runner
+and publishes the image (`.img.xz` plus its `.sha` checksum) as a new pre-release here.
