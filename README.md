@@ -24,3 +24,15 @@ Each run resolves, at that moment:
 
 It builds on the newest Ubuntu arm64 GitHub runner (currently `ubuntu-26.04-arm`) and publishes a pre-release here named `<armbian-version>-edge-<kernel>`,
 with the `.img.xz` and its `.sha` checksum. If that release already exists, the run logs "Build already exists" and stops without building.
+
+## DRAM profiles
+
+Some Cubie A5E boards hang in U-Boot SPL right after `Trying to boot from MMC1`, after the DRAM test
+has passed. The **dram_profile** option of the workflow picks which DRAM timings U-Boot tries first:
+
+- `armbian` (default): Armbian's own order.
+- `vendor-v1.2-2gb`: Radxa's vendor BOOT0 timings for v1.2 2 GiB boards first, with Armbian's sets kept
+  as fallbacks. Release tags of such builds end in `-dram-vendor-v1.2-2gb`.
+
+Profiles live in `dram-profiles/<name>/` and replace Armbian patches with the same path. If Armbian moves to a new
+U-Boot version, the run stops with "DRAM profile out of date" until the profile is updated.

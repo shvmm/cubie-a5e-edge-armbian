@@ -20,6 +20,11 @@ on:
         type: choice
         default: minimal
         options: [minimal, mid, full]
+      dram_profile:
+        description: "DRAM timings u-boot tries first (vendor-v1.2-2gb: Radxa BOOT0 values for v1.2 2 GiB boards)"
+        type: choice
+        default: armbian
+        options: [armbian, vendor-v1.2-2gb]
 
 permissions:
   contents: write
@@ -86,6 +91,9 @@ jobs:
           kernel="${kernel#v}"
 
           tag="${version}-edge-${kernel}"
+          if [[ "${{ inputs.dram_profile }}" != armbian ]]; then
+            tag="${tag}-dram-${{ inputs.dram_profile }}"
+          fi
           {
             echo "armbian_version=${version}"
             echo "build_ref=${build_ref}"
@@ -97,6 +105,7 @@ jobs:
             echo "- Armbian pre-release: \`${version}\` (published ${published})"
             echo "- armbian/build: [\`${build_ref:0:12}\`](https://github.com/armbian/build/commit/${build_ref})"
             echo "- Edge kernel: \`${kernel}\` (series ${series})"
+            echo "- DRAM profile: \`${{ inputs.dram_profile }}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Check for an existing release
@@ -126,6 +135,7 @@ jobs:
       KERNEL: ${{ needs.check.outputs.kernel }}
       TAG: ${{ needs.check.outputs.tag }}
       DESKTOP_TIER: ${{ inputs.desktop_tier }}
+      DRAM_PROFILE: ${{ inputs.dram_profile }}
     steps:
       - name: Free disk space
         run: |
@@ -144,6 +154,23 @@ jobs:
           repository: armbian/build
           ref: ${{ env.BUILD_REF }}
           path: build
+
+      - name: Apply DRAM profile
+        if: env.DRAM_PROFILE != 'armbian'
+        run: |
+          set -euo pipefail
+          src="dram-profiles/${DRAM_PROFILE}"
+          # Each file here replaces Armbian's patch with the same path. Stop if Armbian no longer
+          # has that patch (for example after a u-boot version bump), instead of silently skipping it.
+          while IFS= read -r f; do
+            rel="${f#${src}/}"
+            if [[ ! -f "build/patch/${rel}" ]]; then
+              echo "::error title=DRAM profile out of date::build/patch/${rel} no longer exists in armbian/build@${BUILD_REF:0:12}; update ${f}."
+              exit 1
+            fi
+            mkdir -p "build/userpatches/$(dirname "$rel")"
+            cp -v "$f" "build/userpatches/${rel}"
+          done < <(find "$src" -type f -name '*.patch')
 
       - name: Install build host requirements
         working-directory: build
@@ -186,7 +213,7 @@ jobs:
             [[ -f "$f" ]] && assets+=("$f")
           done
           printf '%s\n' \
-            "Armbian for the **Radxa Cubie A5E**: Ubuntu ${RELEASE}, XFCE (${DESKTOP_TIER} tier), edge kernel ${KERNEL}." \
+            "Armbian for the **Radxa Cubie A5E**: Ubuntu ${RELEASE}, XFCE (${DESKTOP_TIER} tier), edge kernel ${KERNEL}, DRAM profile ${DRAM_PROFILE}." \
             "" \
             "- Armbian version: [${ARMBIAN_VERSION}](https://github.com/armbian/community/releases/tag/${ARMBIAN_VERSION}) (latest community pre-release at build time)" \
             "- Built from [armbian/build@${BUILD_REF:0:12}](https://github.com/armbian/build/commit/${BUILD_REF}) by run [#${GITHUB_RUN_NUMBER}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})" \
