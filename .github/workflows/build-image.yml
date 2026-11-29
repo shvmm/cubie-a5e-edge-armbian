@@ -1,34 +1,119 @@
 name: Build Armbian image
 
-# Builds Armbian for the Radxa Cubie A5E (Ubuntu resolute, XFCE minimal tier,
-# edge kernel pinned to v7.3.6) on a native arm64 runner, then publishes the
-# image as a GitHub release of this repository. Start it from the Actions tab.
+# Builds Armbian for the Radxa Cubie A5E (Ubuntu resolute, XFCE, edge kernel) on a
+# native arm64 runner and publishes it as a release of this repository.
+#
+# Nothing is pinned by hand. Every run resolves:
+#   - the newest pre-release of armbian/community (by publish date), used as the image
+#     version, and the armbian/build `main` commit that was current when it was published;
+#   - the kernel series the `edge` branch uses at that commit, and that series' newest
+#     point release.
+# A release is built only when this repository has no release for that
+# pre-release + kernel pair yet, so the scheduled check is cheap when nothing changed.
 
 on:
+  schedule:
+    - cron: "17 */6 * * *"
   workflow_dispatch:
     inputs:
-      armbian_ref:
-        description: "armbian/build ref (branch, tag or commit)"
-        required: true
-        default: "36c51efc4fac0340eb25d49a55c24be5e8bbee5b"
-      kernel_tag:
-        description: "Kernel tag for the edge branch"
-        required: true
-        default: "v7.3.6"
+      force:
+        description: "Build even if a release for the current versions already exists"
+        type: boolean
+        default: false
       desktop_tier:
         description: "XFCE package tier"
-        required: true
-        default: "minimal"
         type: choice
+        default: minimal
         options: [minimal, mid, full]
 
 permissions:
   contents: write
 
+concurrency:
+  group: build-image
+  cancel-in-progress: false
+
+env:
+  BOARD: radxa-cubie-a5e
+  RELEASE: resolute
+  # Family include that defines the edge kernel series for this board (sun55iw3 -> sunxi64).
+  FAMILY_INC: config/sources/families/include/sunxi64_common.inc
+
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.decide.outputs.build }}
+      armbian_version: ${{ steps.resolve.outputs.armbian_version }}
+      build_ref: ${{ steps.resolve.outputs.build_ref }}
+      kernel: ${{ steps.resolve.outputs.kernel }}
+      tag: ${{ steps.resolve.outputs.tag }}
+    steps:
+      - name: Resolve latest pre-release and edge kernel
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          # Newest armbian/community pre-release by publish date.
+          read -r version published < <(gh api 'repos/armbian/community/releases?per_page=50' \
+            --jq '[.[] | select(.prerelease and (.draft | not))] | sort_by(.published_at) | last | "\(.tag_name) \(.published_at)"')
+          [[ -n "$version" && "$version" != null ]] || { echo "::error::No pre-release found in armbian/community"; exit 1; }
+
+          # armbian/build main as it was when that pre-release was published.
+          build_ref=$(gh api "repos/armbian/build/commits?sha=main&until=${published}&per_page=1" --jq '.[0].sha')
+          [[ -n "$build_ref" ]] || { echo "::error::No armbian/build commit before ${published}"; exit 1; }
+
+          # Kernel series the edge branch uses at that commit, e.g. 7.3.
+          series=$(gh api "repos/armbian/build/contents/${FAMILY_INC}?ref=${build_ref}" --jq .content | base64 -d \
+            | awk '/^[[:space:]]*edge\)/{e=1} e && /KERNEL_MAJOR_MINOR=/{match($0,/"[0-9]+\.[0-9]+"/); print substr($0,RSTART+1,RLENGTH-2); exit}')
+          [[ -n "$series" ]] || { echo "::error::Could not read the edge kernel series from ${FAMILY_INC}"; exit 1; }
+
+          # Newest stable point release of that series (falls back to vX.Y itself).
+          kernel=$(git ls-remote --tags https://github.com/armbian/linux "refs/tags/v${series}*" \
+            | awk -F/ '{print $3}' | grep -E "^v${series//./\\.}(\.[0-9]+)?$" | sort -V | tail -n1)
+          [[ -n "$kernel" ]] || { echo "::error::No stable v${series} tag yet (edge is still at an -rc)"; exit 1; }
+          kernel="${kernel#v}"
+
+          tag="${version}-edge-${kernel}"
+          {
+            echo "armbian_version=${version}"
+            echo "build_ref=${build_ref}"
+            echo "kernel=${kernel}"
+            echo "tag=${tag}"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Resolved versions"
+            echo "- Armbian pre-release: \`${version}\` (published ${published})"
+            echo "- armbian/build: [\`${build_ref:0:12}\`](https://github.com/armbian/build/commit/${build_ref})"
+            echo "- Edge kernel: \`${kernel}\` (series ${series})"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Decide whether to build
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 && [[ "${{ inputs.force }}" != "true" ]]; then
+            echo "Release $TAG already exists; nothing to do." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 330
+    env:
+      ARMBIAN_VERSION: ${{ needs.check.outputs.armbian_version }}
+      BUILD_REF: ${{ needs.check.outputs.build_ref }}
+      KERNEL: ${{ needs.check.outputs.kernel }}
+      TAG: ${{ needs.check.outputs.tag }}
+      DESKTOP_TIER: ${{ inputs.desktop_tier || 'minimal' }}
     steps:
       - name: Free disk space
         run: |
@@ -45,7 +130,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: armbian/build
-          ref: ${{ inputs.armbian_ref }}
+          ref: ${{ env.BUILD_REF }}
           path: build
 
       - name: Install build host requirements
@@ -58,16 +143,17 @@ jobs:
         working-directory: build
         run: |
           ./compile.sh build \
-            BOARD=radxa-cubie-a5e \
+            BOARD="$BOARD" \
             BRANCH=edge \
-            RELEASE=resolute \
-            KERNELBRANCH="tag:${{ inputs.kernel_tag }}" \
+            RELEASE="$RELEASE" \
+            REVISION="$ARMBIAN_VERSION" \
+            KERNELBRANCH="tag:v${KERNEL}" \
             MAINLINE_MIRROR=github \
             KERNEL_CONFIGURE=no \
             BUILD_MINIMAL=no \
             BUILD_DESKTOP=yes \
             DESKTOP_ENVIRONMENT=xfce \
-            DESKTOP_TIER="${{ inputs.desktop_tier }}" \
+            DESKTOP_TIER="$DESKTOP_TIER" \
             DESKTOP_ENVIRONMENT_CONFIG_NAME=config_base \
             DESKTOP_APPGROUPS_SELECTED="" \
             COMPRESS_OUTPUTIMAGE=sha,img,xz \
@@ -83,26 +169,27 @@ jobs:
           ls -la
           img=$(ls -1 *.img.xz | head -n1)
           name="${img%.img.xz}"
-          tag="${name#Armbian*_}"
-          tag="${tag}-${GITHUB_RUN_NUMBER}"
           assets=("$img")
           for f in "$img.sha" "$name.img.txt"; do
             [[ -f "$f" ]] && assets+=("$f")
           done
           printf '%s\n' \
-            "Armbian for the **Radxa Cubie A5E**: Ubuntu resolute, XFCE (${{ inputs.desktop_tier }} tier), edge kernel ${{ inputs.kernel_tag }}." \
+            "Armbian for the **Radxa Cubie A5E**: Ubuntu ${RELEASE}, XFCE (${DESKTOP_TIER} tier), edge kernel ${KERNEL}." \
             "" \
-            "Built from [armbian/build@${{ inputs.armbian_ref }}](https://github.com/armbian/build/tree/${{ inputs.armbian_ref }}) by run [#${GITHUB_RUN_NUMBER}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})." \
+            "- Armbian version: [${ARMBIAN_VERSION}](https://github.com/armbian/community/releases/tag/${ARMBIAN_VERSION}) (latest community pre-release at build time)" \
+            "- Built from [armbian/build@${BUILD_REF:0:12}](https://github.com/armbian/build/commit/${BUILD_REF}) by run [#${GITHUB_RUN_NUMBER}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})" \
             "" \
             "Flash with balenaEtcher, or: \`xzcat $img | sudo dd of=/dev/sdX bs=4M status=progress\`" \
             > notes.md
-          gh release create "$tag" "${assets[@]}" \
+          # A forced rebuild replaces the existing release for the same versions.
+          gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes 2>/dev/null || true
+          gh release create "$TAG" "${assets[@]}" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "$name" \
             --notes-file notes.md \
             --prerelease
-          echo "Release: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${tag}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Release: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${TAG}" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload build logs
         if: always()
