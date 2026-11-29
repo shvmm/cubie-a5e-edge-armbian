@@ -36,3 +36,13 @@ has passed. The **dram_profile** option of the workflow picks which DRAM timings
 
 Profiles live in `dram-profiles/<name>/` and replace Armbian patches with the same path. If Armbian moves to a new
 U-Boot version, the run stops with "DRAM profile out of date" until the profile is updated.
+
+### Swapping only U-Boot
+
+Run the workflow with **target = uboot** (and the DRAM profile you want). It publishes a pre-release tagged
+`uboot-<armbian-version>-dram-<profile>` with `u-boot-sunxi-with-spl.bin`, the `.deb`, the U-Boot `.config` and checksums.
+Write it onto an already-flashed SD card (the whole card, not a partition):
+
+```
+sudo dd if=u-boot-....bin of=/dev/sdX bs=1024 seek=8 conv=fsync
+```

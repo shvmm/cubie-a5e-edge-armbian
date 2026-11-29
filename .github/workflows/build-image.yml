@@ -15,6 +15,11 @@ name: Build Armbian image
 on:
   workflow_dispatch:
     inputs:
+      target:
+        description: "What to build: the full image, or only u-boot (to swap onto an existing SD card)"
+        type: choice
+        default: image
+        options: [image, uboot]
       desktop_tier:
         description: "XFCE package tier"
         type: choice
@@ -90,9 +95,13 @@ jobs:
           [[ -n "$kernel" ]] || { echo "::error::No stable v${series} tag yet (edge is still at an -rc)"; exit 1; }
           kernel="${kernel#v}"
 
-          tag="${version}-edge-${kernel}"
-          if [[ "${{ inputs.dram_profile }}" != armbian ]]; then
-            tag="${tag}-dram-${{ inputs.dram_profile }}"
+          if [[ "${{ inputs.target }}" == uboot ]]; then
+            tag="uboot-${version}-dram-${{ inputs.dram_profile }}"
+          else
+            tag="${version}-edge-${kernel}"
+            if [[ "${{ inputs.dram_profile }}" != armbian ]]; then
+              tag="${tag}-dram-${{ inputs.dram_profile }}"
+            fi
           fi
           {
             echo "armbian_version=${version}"
@@ -102,6 +111,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           {
             echo "### Resolved versions"
+            echo "- Target: \`${{ inputs.target }}\`"
             echo "- Armbian pre-release: \`${version}\` (published ${published})"
             echo "- armbian/build: [\`${build_ref:0:12}\`](https://github.com/armbian/build/commit/${build_ref})"
             echo "- Edge kernel: \`${kernel}\` (series ${series})"
@@ -136,6 +146,7 @@ jobs:
       TAG: ${{ needs.check.outputs.tag }}
       DESKTOP_TIER: ${{ inputs.desktop_tier }}
       DRAM_PROFILE: ${{ inputs.dram_profile }}
+      TARGET: ${{ inputs.target }}
     steps:
       - name: Free disk space
         run: |
@@ -179,6 +190,7 @@ jobs:
           sudo chown -R "$USER:$USER" .
 
       - name: Build image
+        if: env.TARGET == 'image'
         working-directory: build
         run: |
           ./compile.sh build \
@@ -199,7 +211,69 @@ jobs:
             SHARE_LOG=yes \
             EXPERT=yes
 
+      - name: Build u-boot
+        if: env.TARGET == 'uboot'
+        working-directory: build
+        run: |
+          ./compile.sh uboot \
+            BOARD="$BOARD" \
+            BRANCH=edge \
+            RELEASE="$RELEASE" \
+            REVISION="$ARMBIAN_VERSION" \
+            MAINLINE_MIRROR=github \
+            SHARE_LOG=yes \
+            EXPERT=yes
+
+      - name: Publish u-boot release
+        if: env.TARGET == 'uboot'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          deb=$(find build/output/debs -name 'linux-u-boot-*.deb' | head -n1)
+          [[ -n "$deb" ]] || { echo "::error::No u-boot package in build/output/debs"; find build/output/debs; exit 1; }
+          mkdir -p ub/x && dpkg-deb -x "$deb" ub/x
+          bin=$(find ub/x -name u-boot-sunxi-with-spl.bin | head -n1)
+          cfg=$(find ub/x -name 'u-boot-config-target-*' | head -n1)
+          [[ -n "$bin" ]] || { echo "::error::u-boot-sunxi-with-spl.bin not found in $deb"; exit 1; }
+          name="u-boot-${BOARD}-edge-${ARMBIAN_VERSION}-dram-${DRAM_PROFILE}"
+          cp "$bin" "ub/${name}.bin"
+          cp "$deb" ub/
+          assets=("ub/${name}.bin" "ub/$(basename "$deb")")
+          tpr=""
+          if [[ -n "$cfg" ]]; then
+            cp "$cfg" "ub/${name}.config"
+            assets+=("ub/${name}.config")
+            tpr=$(grep -E '^CONFIG_DRAM_SUNXI_TPR(6|10|11|12)=' "$cfg" || true)
+          fi
+          (cd ub && sha256sum "${name}.bin" "$(basename "$deb")" > "${name}.sha256")
+          assets+=("ub/${name}.sha256")
+          {
+            echo "U-Boot (SPL + TF-A + U-Boot) for the **Radxa Cubie A5E**, edge branch, DRAM profile \`${DRAM_PROFILE}\`."
+            echo ""
+            echo "- Armbian version: [${ARMBIAN_VERSION}](https://github.com/armbian/community/releases/tag/${ARMBIAN_VERSION})"
+            echo "- Built from [armbian/build@${BUILD_REF:0:12}](https://github.com/armbian/build/commit/${BUILD_REF}) by run [#${GITHUB_RUN_NUMBER}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})"
+            echo ""
+            echo "Primary DRAM timings compiled in:"
+            echo '```'
+            echo "${tpr:-(config not found in package)}"
+            echo '```'
+            echo ""
+            echo "Write it onto an already-flashed SD card (replace /dev/sdX with the card, not a partition):"
+            echo '```'
+            echo "sudo dd if=${name}.bin of=/dev/sdX bs=1024 seek=8 conv=fsync"
+            echo '```'
+          } > ub/notes.md
+          gh release create "$TAG" "${assets[@]}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "$name" \
+            --notes-file ub/notes.md \
+            --prerelease
+          { echo "Release: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${TAG}"; echo '```'; echo "$tpr"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Publish release
+        if: env.TARGET == 'image'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
