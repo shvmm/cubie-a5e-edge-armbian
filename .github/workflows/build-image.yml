@@ -9,7 +9,7 @@ name: Build Armbian image
 #   - the kernel series the `edge` branch uses at that commit, and that series' newest
 #     point release.
 # It runs only when started by hand (Actions -> Build Armbian image -> Run workflow).
-# Re-running for versions that already have a release replaces that release.
+# If a release for the resolved versions already exists, the run logs that and stops.
 
 on:
   workflow_dispatch:
@@ -37,6 +37,7 @@ jobs:
   check:
     runs-on: ubuntu-latest
     outputs:
+      exists: ${{ steps.existing.outputs.exists }}
       armbian_version: ${{ steps.resolve.outputs.armbian_version }}
       build_ref: ${{ steps.resolve.outputs.build_ref }}
       kernel: ${{ steps.resolve.outputs.kernel }}
@@ -83,8 +84,25 @@ jobs:
             echo "- Edge kernel: \`${kernel}\` (series ${series})"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Check for an existing release
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+            echo "::notice title=Build already exists::${TAG} is already released at ${url}; nothing to build."
+            echo "**Build already exists:** [${TAG}](${url}). Nothing to build." >> "$GITHUB_STEP_SUMMARY"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No release for ${TAG} yet; building."
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
     needs: check
+    if: needs.check.outputs.exists == 'false'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 330
     env:
@@ -160,8 +178,6 @@ jobs:
             "" \
             "Flash with balenaEtcher, or: \`xzcat $img | sudo dd of=/dev/sdX bs=4M status=progress\`" \
             > notes.md
-          # Rebuilding the same versions replaces their existing release.
-          gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes 2>/dev/null || true
           gh release create "$TAG" "${assets[@]}" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \

@@ -23,4 +23,4 @@ Each run resolves, at that moment:
 - the newest point release of the kernel series the **edge** branch uses.
 
 It builds on a native arm64 GitHub runner and publishes a pre-release here named `<armbian-version>-edge-<kernel>`,
-with the `.img.xz` and its `.sha` checksum. Running it again for the same versions replaces that release.
+with the `.img.xz` and its `.sha` checksum. If that release already exists, the run logs "Build already exists" and stops without building.
