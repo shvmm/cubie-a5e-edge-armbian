@@ -7,7 +7,8 @@ name: Build Armbian image
 #   - the newest pre-release of armbian/community (by publish date), used as the image
 #     version, and the armbian/build `main` commit that was current when it was published;
 #   - the kernel series the `edge` branch uses at that commit, and that series' newest
-#     point release.
+#     point release;
+#   - the newest GA Ubuntu arm64 runner label (GitHub has no moving "latest" alias for arm64).
 # It runs only when started by hand (Actions -> Build Armbian image -> Run workflow).
 # If a release for the resolved versions already exists, the run logs that and stops.
 
@@ -37,12 +38,26 @@ jobs:
   check:
     runs-on: ubuntu-latest
     outputs:
+      runner: ${{ steps.runner.outputs.runner }}
       exists: ${{ steps.existing.outputs.exists }}
       armbian_version: ${{ steps.resolve.outputs.armbian_version }}
       build_ref: ${{ steps.resolve.outputs.build_ref }}
       kernel: ${{ steps.resolve.outputs.kernel }}
       tag: ${{ steps.resolve.outputs.tag }}
     steps:
+      - name: Resolve latest Ubuntu arm64 runner
+        id: runner
+        run: |
+          # Newest ubuntu-XX.YY-arm label in the runner-images README, skipping beta rows.
+          runner=$(curl -fsSL https://raw.githubusercontent.com/actions/runner-images/main/README.md \
+            | grep -iv beta | grep -oE 'ubuntu-[0-9]+\.[0-9]+-arm\b' | sort -uV | tail -n1 || true)
+          if [[ -z "$runner" ]]; then
+            runner=ubuntu-26.04-arm
+            echo "::warning title=Runner lookup failed::Could not read the runner-images README; using ${runner}."
+          fi
+          echo "runner=${runner}" >> "$GITHUB_OUTPUT"
+          echo "- Build runner: \`${runner}\`" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Resolve latest pre-release and edge kernel
         id: resolve
         env:
@@ -103,7 +118,7 @@ jobs:
   build:
     needs: check
     if: needs.check.outputs.exists == 'false'
-    runs-on: ubuntu-24.04-arm
+    runs-on: ${{ needs.check.outputs.runner }}
     timeout-minutes: 330
     env:
       ARMBIAN_VERSION: ${{ needs.check.outputs.armbian_version }}
