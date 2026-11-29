@@ -15,12 +15,12 @@ Flash the `.img.xz` with balenaEtcher or `xzcat image.img.xz | sudo dd of=/dev/s
 
 ## How images are built
 
-`.github/workflows/build-image.yml` checks every 6 hours for:
+`.github/workflows/build-image.yml` runs only when you start it: **Actions → Build Armbian image → Run workflow**.
+Each run resolves, at that moment:
 
 - the newest [armbian/community](https://github.com/armbian/community/releases) **pre-release** (used as the image version,
   built with the armbian/build `main` commit that was current when it was published), and
 - the newest point release of the kernel series the **edge** branch uses.
 
-When either changes, it builds on a native arm64 GitHub runner and publishes a new pre-release here named
-`<armbian-version>-edge-<kernel>`, with the `.img.xz` and its `.sha` checksum.
-To build now, go to **Actions → Build Armbian image → Run workflow** (tick *force* to rebuild the current versions).
+It builds on a native arm64 GitHub runner and publishes a pre-release here named `<armbian-version>-edge-<kernel>`,
+with the `.img.xz` and its `.sha` checksum. Running it again for the same versions replaces that release.

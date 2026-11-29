@@ -8,18 +8,12 @@ name: Build Armbian image
 #     version, and the armbian/build `main` commit that was current when it was published;
 #   - the kernel series the `edge` branch uses at that commit, and that series' newest
 #     point release.
-# A release is built only when this repository has no release for that
-# pre-release + kernel pair yet, so the scheduled check is cheap when nothing changed.
+# It runs only when started by hand (Actions -> Build Armbian image -> Run workflow).
+# Re-running for versions that already have a release replaces that release.
 
 on:
-  schedule:
-    - cron: "17 */6 * * *"
   workflow_dispatch:
     inputs:
-      force:
-        description: "Build even if a release for the current versions already exists"
-        type: boolean
-        default: false
       desktop_tier:
         description: "XFCE package tier"
         type: choice
@@ -43,7 +37,6 @@ jobs:
   check:
     runs-on: ubuntu-latest
     outputs:
-      build: ${{ steps.decide.outputs.build }}
       armbian_version: ${{ steps.resolve.outputs.armbian_version }}
       build_ref: ${{ steps.resolve.outputs.build_ref }}
       kernel: ${{ steps.resolve.outputs.kernel }}
@@ -90,22 +83,8 @@ jobs:
             echo "- Edge kernel: \`${kernel}\` (series ${series})"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Decide whether to build
-        id: decide
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.resolve.outputs.tag }}
-        run: |
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 && [[ "${{ inputs.force }}" != "true" ]]; then
-            echo "Release $TAG already exists; nothing to do." | tee -a "$GITHUB_STEP_SUMMARY"
-            echo "build=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "build=true" >> "$GITHUB_OUTPUT"
-          fi
-
   build:
     needs: check
-    if: needs.check.outputs.build == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 330
     env:
@@ -113,7 +92,7 @@ jobs:
       BUILD_REF: ${{ needs.check.outputs.build_ref }}
       KERNEL: ${{ needs.check.outputs.kernel }}
       TAG: ${{ needs.check.outputs.tag }}
-      DESKTOP_TIER: ${{ inputs.desktop_tier || 'minimal' }}
+      DESKTOP_TIER: ${{ inputs.desktop_tier }}
     steps:
       - name: Free disk space
         run: |
@@ -181,7 +160,7 @@ jobs:
             "" \
             "Flash with balenaEtcher, or: \`xzcat $img | sudo dd of=/dev/sdX bs=4M status=progress\`" \
             > notes.md
-          # A forced rebuild replaces the existing release for the same versions.
+          # Rebuilding the same versions replaces their existing release.
           gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes 2>/dev/null || true
           gh release create "$TAG" "${assets[@]}" \
             --repo "$GITHUB_REPOSITORY" \
